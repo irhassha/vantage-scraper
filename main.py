@@ -365,24 +365,8 @@ async def scrape_vessel_data():
         for schedule in schedules:
             vessel_id = schedule['id']
             voyage = schedule.get('voyage', 'N/A')
-            old_speed = schedule.get('speed_sog')
-            old_previous_port = schedule.get('previous_port')
             imo = schedule['master_vessels']['imo_number']
             vessel_name = schedule['master_vessels']['vessel_name']
-            
-            # Ambil tracking_log terakhir untuk perbandingan ETA AIS
-            old_eta_ais = None
-            try:
-                last_log_res = supabase.table('tracking_logs') \
-                    .select('preview_eta_ais') \
-                    .eq('schedule_id', vessel_id) \
-                    .order('scraped_at', desc=True) \
-                    .limit(1) \
-                    .execute()
-                if last_log_res.data and len(last_log_res.data) > 0:
-                    old_eta_ais = last_log_res.data[0].get('preview_eta_ais')
-            except Exception as e:
-                print(f"  ⚠ Gagal mengambil log terakhir: {e}")
             
             if not imo or imo.upper().startswith("N/A"):
                 print(f"Skipping {vessel_name} karena IMO Number belum tersedia ({imo}).")
@@ -500,80 +484,8 @@ async def scrape_vessel_data():
 
                 print(f"Ekstraksi Berhasil -> Speed: {scraped_speed} kn | ETA: {scraped_eta} | Dest: {scraped_destination} | Last Port: {scraped_previous_port} | Nav: {scraped_nav_status} | Position Received: {scraped_position_received_at}")
 
-                # --- ELEMEN EVALUASI NOTIFIKASI BERTH PLANNER ---
+                # Tujuan Jakarta dipakai untuk deteksi kedatangan di bawah
                 is_destination_jakarta = is_jakarta_destination(scraped_destination)
-
-                # 1. Notifikasi: Perubahan Speed Signifikan (selisih >= 3.0 knot)
-                if old_speed is not None and scraped_speed is not None:
-                    try:
-                        old_speed_f = float(old_speed)
-                        if old_speed_f > 0:
-                            speed_diff = round(scraped_speed - old_speed_f, 2)
-                            if abs(speed_diff) >= 3.0:
-                                if speed_diff < 0:
-                                    severity = 'warning' if scraped_speed < 5.0 else 'info'
-                                    title = f"⚠️ Speed Decrease: {vessel_name}"
-                                    msg = f"{vessel_name} (Voyage: {voyage}) slowed down from {old_speed_f} kn to {scraped_speed} kn. Berth ETA might be affected."
-                                else:
-                                    severity = 'info'
-                                    title = f"⚡ Speed Increase: {vessel_name}"
-                                    msg = f"{vessel_name} (Voyage: {voyage}) accelerated from {old_speed_f} kn to {scraped_speed} kn."
-                                    
-                                create_notification(
-                                    schedule_id=vessel_id,
-                                    vessel_name=vessel_name,
-                                    voyage=voyage,
-                                    notification_type='SPEED_CHANGE',
-                                    severity=severity,
-                                    title=title,
-                                    message=msg,
-                                    metadata={'speed_old': old_speed_f, 'speed_new': scraped_speed, 'diff': speed_diff}
-                                )
-                    except Exception as e:
-                        print(f"  ⚠ Error evaluasi notif speed: {e}")
-
-                # 2. Notifikasi: Perubahan ETA AIS (> 2 jam)
-                if old_eta_ais and scraped_eta and old_eta_ais != scraped_eta:
-                    try:
-                        old_eta_dt = datetime.fromisoformat(old_eta_ais.replace('Z', '+00:00'))
-                        new_eta_dt = datetime.fromisoformat(scraped_eta.replace('Z', '+00:00'))
-                        shift_hours = round((new_eta_dt.replace(tzinfo=None) - old_eta_dt.replace(tzinfo=None)).total_seconds() / 3600, 1)
-                        
-                        if abs(shift_hours) >= 2.0:
-                            severity = 'warning' if shift_hours > 0 else 'info'
-                            direction = f"delayed by {shift_hours} hours" if shift_hours > 0 else f"advanced by {abs(shift_hours)} hours"
-                            title = f"📅 AIS ETA Change: {vessel_name}"
-                            msg = f"AIS ETA for {vessel_name} (Voyage: {voyage}) shifted {direction}. New ETA: {scraped_eta}."
-                            
-                            create_notification(
-                                schedule_id=vessel_id,
-                                vessel_name=vessel_name,
-                                voyage=voyage,
-                                notification_type='ETA_CHANGE',
-                                severity=severity,
-                                title=title,
-                                message=msg,
-                                metadata={'eta_old': old_eta_ais, 'eta_new': scraped_eta, 'shift_hours': shift_hours}
-                            )
-                    except Exception as e:
-                        print(f"  ⚠ Error evaluasi notif ETA: {e}")
-
-                # 3. Notifikasi: Departed Last Port / En route to Jakarta
-                if scraped_previous_port and old_previous_port and scraped_previous_port.lower() != old_previous_port.lower():
-                    if is_destination_jakarta:
-                        title = f"⛵ Departed Last Port: {vessel_name}"
-                        msg = f"{vessel_name} (Voyage: {voyage}) has departed from {scraped_previous_port} en route to Jakarta."
-                        
-                        create_notification(
-                            schedule_id=vessel_id,
-                            vessel_name=vessel_name,
-                            voyage=voyage,
-                            notification_type='DEPARTED_LAST_PORT',
-                            severity='info',
-                            title=title,
-                            message=msg,
-                            metadata={'previous_port': scraped_previous_port, 'destination': scraped_destination}
-                        )
 
                 # 7. Hitung predicted_eta_ml untuk tracking_logs & ETA integrity analytics
                 predicted_eta_ml = None
